@@ -1,0 +1,387 @@
+# ARAM Mayhem Analytics — Environment Setup Guide
+
+> This document is intended for an AI coding agent (e.g. Claude Code, Cursor, Copilot Workspace).
+> Follow each step in order. Do not skip sections. Verify each tool is installed before proceeding.
+>
+> Verified in this workspace on 2026-05-28.
+
+---
+
+## Project Overview
+
+**Goal:** Build a League of Legends ARAM Mayhem analytics website (like op.gg / u.gg) showing champion win rates, pick rates, and tier lists aggregated from real match data.
+
+**Stack:**
+| Layer | Tool |
+|---|---|
+| Frontend | Next.js 14 (App Router) |
+| Backend | Node.js + Fastify |
+| Database | PostgreSQL via Supabase |
+| Cache | Redis via Upstash |
+| Job Queue | BullMQ |
+| Frontend Host | Vercel |
+| Backend Host | Railway |
+
+---
+
+## 1. Prerequisites — Install Required Tools
+
+### 1.1 Node.js
+```bash
+# Install Node.js v20 LTS (required)
+# https://nodejs.org/en/download
+node --version   # Expected: v20.x.x
+npm --version    # Expected: 10.x.x
+```
+
+> Note: this workspace is currently using Node.js v22.15.0 and the project still typechecks and runs correctly here.
+
+### 1.2 Package Manager — pnpm
+```bash
+npm install -g pnpm
+pnpm --version   # Expected: 9.x.x
+```
+
+### 1.3 Git
+```bash
+git --version    # Expected: 2.x.x
+# If missing: https://git-scm.com/downloads
+```
+
+### 1.4 Docker (for local PostgreSQL + Redis)
+```bash
+# https://www.docker.com/products/docker-desktop
+docker --version          # Expected: 24.x.x
+docker compose version    # Expected: v2.x.x
+```
+
+---
+
+## 2. External Accounts to Create
+
+Create accounts on each service before starting development. All have free tiers.
+
+| Service | URL | Purpose |
+|---|---|---|
+| Riot Developer Portal | https://developer.riotgames.com | API key for LoL data |
+| Supabase | https://supabase.com | Hosted PostgreSQL |
+| Upstash | https://upstash.com | Serverless Redis |
+| Vercel | https://vercel.com | Frontend hosting |
+| Railway | https://railway.app | Backend hosting |
+
+### 2.1 Riot API Key
+1. Log in at https://developer.riotgames.com with your LoL account
+2. Navigate to **Dashboard → Generate API Key**
+3. Copy the key — it expires every 24h during development
+4. Later: apply for a **Production Key** via "Register Product" for persistent access
+
+---
+
+## 3. Project Structure to Scaffold
+
+```
+aram-analytics/
+├── apps/
+│   ├── web/                  # Next.js frontend
+│   └── api/                  # Fastify backend
+├── packages/
+│   └── shared/               # Shared TypeScript types
+├── workers/
+│   └── collector/            # BullMQ data pipeline
+├── docker-compose.yml        # Local Postgres + Redis
+├── .env.example              # Template for env vars
+├── pnpm-workspace.yaml       # Monorepo config
+└── turbo.json                # Turborepo build config
+```
+
+### 3.1 Initialize the Monorepo
+```bash
+mkdir aram-analytics && cd aram-analytics
+git init
+pnpm init
+
+# Install Turborepo
+pnpm add -D turbo
+
+# Create workspace config
+cat > pnpm-workspace.yaml << EOF
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  - 'workers/*'
+EOF
+```
+
+### 3.2 Scaffold Next.js Frontend
+```bash
+mkdir -p apps/web
+cd apps/web
+pnpm create next-app . \
+  --typescript \
+  --tailwind \
+  --eslint \
+  --app \
+  --no-src-dir \
+  --import-alias "@/*"
+cd ../..
+```
+
+### 3.3 Scaffold Fastify Backend
+```bash
+mkdir -p apps/api
+cd apps/api
+pnpm init
+pnpm add fastify @fastify/cors @fastify/redis fastify-plugin
+pnpm add -D typescript ts-node @types/node tsx
+cd ../..
+```
+
+### 3.4 Scaffold BullMQ Worker
+```bash
+mkdir -p workers/collector
+cd workers/collector
+pnpm init
+pnpm add bullmq ioredis axios dotenv
+pnpm add -D typescript tsx @types/node
+cd ../..
+```
+
+---
+
+## 4. Docker Compose — Local Services
+
+Create `docker-compose.yml` at the project root:
+
+```yaml
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: aram_postgres
+    environment:
+      POSTGRES_USER: aram_user
+      POSTGRES_PASSWORD: aram_password
+      POSTGRES_DB: aram_analytics
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: aram_redis
+    ports:
+      - '6379:6379'
+    command: redis-server --save 60 1
+
+volumes:
+  postgres_data:
+```
+
+```bash
+# Start local services
+docker compose up -d
+
+# Verify they're running
+docker compose ps
+```
+
+> If port `5432` is already in use on your machine, bind Postgres to `5433` locally and update `DATABASE_URL` accordingly.
+
+---
+
+## 5. Environment Variables
+
+Create `.env.example` at the project root:
+
+```env
+# ── Riot API ──────────────────────────────────────
+RIOT_API_KEY=RGAPI-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+RIOT_REGION=europe               # americas | asia | europe | sea
+RIOT_PLATFORM=euw1               # na1 | euw1 | kr | br1 etc.
+
+# ── PostgreSQL ────────────────────────────────────
+DATABASE_URL=postgresql://aram_user:aram_password@localhost:5433/aram_analytics
+
+# Supabase (production)
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+
+# ── Redis ─────────────────────────────────────────
+REDIS_URL=redis://localhost:6379
+
+# Upstash (production)
+UPSTASH_REDIS_REST_URL=https://your-instance.upstash.io
+UPSTASH_REDIS_REST_TOKEN=your-token
+
+# ── App ───────────────────────────────────────────
+NODE_ENV=development
+API_PORT=3001
+NEXT_PUBLIC_API_URL=http://localhost:3001
+
+# ── Collector ─────────────────────────────────────
+ARAM_QUEUE_ID=450           # 450 = ARAM | 900 = ARAM URF (Mayhem)
+COLLECT_INTERVAL_MS=5000    # Delay between Riot API calls (rate limit safety)
+```
+
+```bash
+# Copy to actual .env files
+cp .env.example apps/web/.env.local
+cp .env.example apps/api/.env
+cp .env.example workers/collector/.env
+```
+
+> In this workspace, the copied env files use `DATABASE_URL=postgresql://aram_user:aram_password@localhost:5433/aram_analytics`.
+
+> ⚠️ Add `.env` and `.env.local` to `.gitignore` immediately.
+
+---
+
+## 6. Database Schema
+
+Run this SQL in your Supabase SQL editor (or via a migration tool like `drizzle-kit`):
+
+```sql
+-- Champions reference table
+CREATE TABLE champions (
+  id          SERIAL PRIMARY KEY,
+  champion_id INTEGER NOT NULL UNIQUE,   -- Riot's champion key (e.g. 1 = Annie)
+  name        VARCHAR(64) NOT NULL,
+  slug        VARCHAR(64) NOT NULL,      -- e.g. "annie"
+  updated_at  TIMESTAMPTZ DEFAULT now()
+);
+
+-- Raw match participants (one row per player per match)
+CREATE TABLE match_participants (
+  id              BIGSERIAL PRIMARY KEY,
+  match_id        VARCHAR(32) NOT NULL,
+  puuid           VARCHAR(78) NOT NULL,
+  champion_id     INTEGER NOT NULL REFERENCES champions(champion_id),
+  win             BOOLEAN NOT NULL,
+  kills           SMALLINT,
+  deaths          SMALLINT,
+  assists         SMALLINT,
+  damage_dealt    INTEGER,
+  queue_id        SMALLINT NOT NULL DEFAULT 450,
+  patch           VARCHAR(8),            -- e.g. "14.10"
+  played_at       TIMESTAMPTZ NOT NULL,
+  UNIQUE(match_id, puuid)
+);
+
+-- Pre-aggregated win rates per champion (refreshed by worker)
+CREATE TABLE champion_stats (
+  id              SERIAL PRIMARY KEY,
+  champion_id     INTEGER NOT NULL REFERENCES champions(champion_id),
+  queue_id        SMALLINT NOT NULL DEFAULT 450,
+  patch           VARCHAR(8),
+  games_played    INTEGER NOT NULL DEFAULT 0,
+  wins            INTEGER NOT NULL DEFAULT 0,
+  win_rate        NUMERIC(5,2),          -- e.g. 54.32
+  avg_kills       NUMERIC(4,2),
+  avg_deaths      NUMERIC(4,2),
+  avg_assists     NUMERIC(4,2),
+  updated_at      TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(champion_id, queue_id, patch)
+);
+
+-- Index for fast lookups
+CREATE INDEX idx_participants_champion ON match_participants(champion_id);
+CREATE INDEX idx_participants_queue    ON match_participants(queue_id);
+CREATE INDEX idx_participants_patch    ON match_participants(patch);
+CREATE INDEX idx_stats_winrate         ON champion_stats(win_rate DESC);
+```
+
+---
+
+## 7. Key API Routes to Implement
+
+### Fastify Backend (`apps/api`)
+
+| Method | Route | Description |
+|---|---|---|
+| GET | `/champions/stats` | All champion win rates (cached) |
+| GET | `/champions/:slug` | Single champion detail |
+| GET | `/summoner/:riotId` | Player profile + recent ARAM history |
+| GET | `/leaderboard` | Top win rate champions this patch |
+| GET | `/health` | Health check for Railway |
+
+### Riot API Calls (in worker)
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /riot/account/v1/accounts/by-riot-id/{name}/{tag}` | Resolve Riot ID → PUUID |
+| `GET /lol/match/v5/matches/by-puuid/{puuid}/ids?queue=450` | Get ARAM match IDs |
+| `GET /lol/match/v5/matches/{matchId}` | Full match details |
+
+---
+
+## 8. Rate Limit Strategy
+
+Riot API limits for development keys: **20 requests/second, 100 requests/2 minutes**.
+
+In your BullMQ worker, configure:
+```javascript
+// workers/collector/src/queue.ts
+const aramQueue = new Queue('aram-matches', { connection });
+
+const worker = new Worker('aram-matches', processor, {
+  connection,
+  concurrency: 1,          // Process one job at a time
+  limiter: {
+    max: 18,               // Stay under 20/sec limit
+    duration: 1000,
+  },
+});
+```
+
+---
+
+## 9. Verify Everything Works
+
+```bash
+# 1. Start local services
+docker compose up -d
+
+# 2. Install all dependencies
+pnpm install
+
+# 3. Start backend
+cd apps/api && pnpm dev    # Should start on :3001
+
+# 4. Start frontend (new terminal)
+cd apps/web && pnpm dev    # Should start on :3000
+
+# 5. Test Riot API key
+curl "https://euw1.api.riotgames.com/lol/status/v4/platform-data" \
+  -H "X-Riot-Token: YOUR_API_KEY"
+# Expected: 200 OK with platform status JSON
+```
+
+> Local note: `:3000` was already occupied in this workspace, so the frontend was verified on `:3002` instead.
+
+---
+
+## 10. Next Steps After Environment Is Ready
+
+- [ ] Implement champion list sync from Riot Data Dragon
+- [ ] Build the BullMQ collector worker (crawl ARAM match IDs → store participants)
+- [ ] Build `/champions/stats` endpoint with Redis caching
+- [ ] Build Next.js champion tier list page
+- [ ] Add patch filtering to stats queries
+- [ ] Apply for Riot Production API key
+- [ ] Deploy backend to Railway
+- [ ] Deploy frontend to Vercel
+
+---
+
+## Resources
+
+- [Riot Developer Portal](https://developer.riotgames.com)
+- [Match-v5 API Docs](https://developer.riotgames.com/apis#match-v5)
+- [Queue ID Reference](https://static.developer.riotgames.com/docs/lol/queues.json)
+- [Data Dragon (champion assets)](https://ddragon.leagueoflegends.com/api/versions.json)
+- [Fastify Docs](https://fastify.dev)
+- [BullMQ Docs](https://docs.bullmq.io)
+- [Supabase Docs](https://supabase.com/docs)
+- [Upstash Redis Docs](https://upstash.com/docs/redis)

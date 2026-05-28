@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: aram_postgres
+    environment:
+      POSTGRES_USER: aram_user
+      POSTGRES_PASSWORD: aram_password
+      POSTGRES_DB: aram_analytics
+    ports:
+      - '5433:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: aram_redis
+    ports:
+      - '6379:6379'
+    command: redis-server --save 60 1
+
+volumes:
+  postgres_data:
