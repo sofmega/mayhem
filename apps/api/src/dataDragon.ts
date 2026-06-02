@@ -1,6 +1,7 @@
 const DATA_DRAGON_BASE_URL = 'https://ddragon.leagueoflegends.com';
 const DEFAULT_LOCALE = 'en_US';
 const CACHE_TTL_MS = 60 * 60 * 1000;
+const ARAM_MAP_ID = '12';
 
 export type ChampionSummary = {
   championId: number;
@@ -26,6 +27,7 @@ export type ItemSummary = {
   };
   tags: string[];
   maps: Record<string, boolean>;
+  inStore: boolean;
 };
 
 export type SummonerSpellSummary = {
@@ -84,6 +86,12 @@ type DataDragonItem = {
   gold: ItemSummary['gold'];
   tags?: string[];
   maps?: Record<string, boolean>;
+  inStore?: boolean;
+  requiredChampion?: string;
+  specialRecipe?: number;
+  consumed?: boolean;
+  consumeOnFull?: boolean;
+  hideFromAll?: boolean;
 };
 
 type DataDragonSummonerSpell = {
@@ -148,6 +156,25 @@ function createChampionSlug(name: string): string {
 
 function normalizeLocale(locale?: string): string {
   return locale?.trim() || DEFAULT_LOCALE;
+}
+
+function normalizeItemName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function isCurrentAramShopItem(item: DataDragonItem): boolean {
+  return (
+    item.maps?.[ARAM_MAP_ID] === true &&
+    item.inStore !== false &&
+    item.hideFromAll !== true &&
+    item.consumed !== true &&
+    item.consumeOnFull !== true &&
+    !item.requiredChampion &&
+    !item.specialRecipe &&
+    Boolean(item.gold) &&
+    item.gold.total > 0 &&
+    item.gold.purchasable !== false
+  );
 }
 
 function getCached<T>(key: string): T | null {
@@ -282,28 +309,48 @@ export async function getChampionBySlug(slug: string, locale?: string) {
 
 export async function getItems(locale?: string): Promise<CatalogResult<ItemSummary[]>> {
   const normalizedLocale = normalizeLocale(locale);
-  const cacheKey = `items:${normalizedLocale}`;
+  const version = await getLatestDataDragonVersion();
+  const cacheKey = `items:${version}:${normalizedLocale}:aram-shop-v1`;
   const cached = getCached<CatalogResult<ItemSummary[]>>(cacheKey);
 
   if (cached) {
     return cached;
   }
 
-  const version = await getLatestDataDragonVersion();
   const itemData = await fetchJson<ItemResponse>(
     `${DATA_DRAGON_BASE_URL}/cdn/${version}/data/${normalizedLocale}/item.json`
   );
 
+  const seenItemIds = new Set<number>();
+  const seenItemNames = new Set<string>();
   const data = Object.entries(itemData.data)
     .map(([itemId, item]) => ({
       itemId: Number(itemId),
+      item
+    }))
+    .filter(({ item }) => isCurrentAramShopItem(item))
+    .filter(({ itemId, item }) => {
+      const itemName = normalizeItemName(item.name);
+
+      if (seenItemIds.has(itemId) || seenItemNames.has(itemName)) {
+        return false;
+      }
+
+      seenItemIds.add(itemId);
+      seenItemNames.add(itemName);
+
+      return true;
+    })
+    .map(({ itemId, item }) => ({
+      itemId,
       name: item.name,
       description: item.description,
       plaintext: item.plaintext ?? '',
       imageUrl: `${DATA_DRAGON_BASE_URL}/cdn/${version}/img/item/${item.image.full}`,
       gold: item.gold,
       tags: item.tags ?? [],
-      maps: item.maps ?? {}
+      maps: item.maps ?? {},
+      inStore: item.inStore !== false
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
